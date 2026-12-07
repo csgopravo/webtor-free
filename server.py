@@ -502,6 +502,11 @@ async def handle_refresh_trackers(request: web.Request) -> web.Response:
     return web.json_response({"tracker_count": count})
 
 
+async def handle_debug_swarm(request: web.Request) -> web.Response:
+    engine: TorrentEngine = request.app["engine"]
+    return web.json_response(engine.get_swarm_debug())
+
+
 async def on_startup(app: web.Application) -> None:
     engine: TorrentEngine = app["engine"]
     engine.restore_state()
@@ -560,6 +565,7 @@ def create_app(
     app.router.add_post("/api/cache/clear", handle_clear_cache)
     app.router.add_post("/api/settings", handle_settings)
     app.router.add_post("/api/trackers/refresh", handle_refresh_trackers)
+    app.router.add_get("/api/debug/swarm", handle_debug_swarm)
     app.router.add_static("/static", STATIC_DIR, show_index=False)
     return app
 

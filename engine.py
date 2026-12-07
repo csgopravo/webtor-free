@@ -56,12 +56,26 @@ FALLBACK_TRACKERS = [
     "udp://www.torrent.eu.org:451/announce",
     "udp://ttk2.nbaonlineservice.com:6969/announce",
     "http://tracker.opentrackr.org:1337/announce",
+    "http://open.tracker.cl:1337/announce",
+    "http://tracker.qu.ax:6969/announce",
+    "http://tracker.dler.org:6969/announce",
+    "http://tracker.bt4g.com:2095/announce",
+    "http://tracker.files.fm:6969/announce",
+    "http://t.nyaatracker.com:80/announce",
+    "http://open.acgnxtracker.com:80/announce",
+    "http://tracker.mywaifu.best:6969/announce",
     "https://tracker.tamersunion.org:443/announce",
     "https://tracker.gbitt.info:443/announce",
+    "https://tracker.aburaya.live:443/announce",
+    "https://track3r.site:443/announce",
+    "https://t1.hloli.org:443/announce",
+    "https://tracker.pmman.tech:443/announce",
 ]
 
 TRACKER_SOURCES = [
     "https://raw.githubusercontent.com/ngosang/trackerslist/master/trackers_best.txt",
+    "https://raw.githubusercontent.com/ngosang/trackerslist/master/trackers_all_http.txt",
+    "https://raw.githubusercontent.com/ngosang/trackerslist/master/trackers_all_https.txt",
     "https://raw.githubusercontent.com/ngosang/trackerslist/master/trackers_all_udp.txt",
 ]
 
@@ -341,10 +355,12 @@ class TorrentEngine:
         return cfg
 
     def _create_session(self) -> Any:
+        primary = "0.0.0.0:6881" if self.cloud_mode else "0.0.0.0:6881,[::]:6881"
+        fallback = "0.0.0.0:0" if self.cloud_mode else "0.0.0.0:0,[::]:0"
         try:
-            return lt.session(self._build_session_settings("0.0.0.0:6881,[::]:6881"))
+            return lt.session(self._build_session_settings(primary))
         except Exception:
-            return lt.session(self._build_session_settings("0.0.0.0:0,[::]:0"))
+            return lt.session(self._build_session_settings(fallback))
 
     def update_settings(self, updates: dict[str, Any]) -> dict[str, Any]:
         if not self.cloud_mode and "default_save_path" in updates and str(updates["default_save_path"]).strip():
@@ -391,9 +407,7 @@ class TorrentEngine:
 
         for handle in list(self.handles.values()):
             if handle.is_valid():
-                self._inject_trackers(handle)
-                handle.force_reannounce()
-                handle.force_dht_announce()
+                self._boost_handle(handle)
         return len(self.trackers)
 
     def _inject_trackers(self, handle: Any) -> None:
@@ -405,7 +419,7 @@ class TorrentEngine:
     def _boost_handle(self, handle: Any) -> None:
         handle.set_max_connections(400)
         self._inject_trackers(handle)
-        handle.force_reannounce()
+        handle.force_reannounce(0, -1, lt.reannounce_flags_t.ignore_min_interval)
         handle.force_dht_announce()
 
     def _cache_path_for(self, info_hash: str) -> Path:
@@ -604,6 +618,9 @@ class TorrentEngine:
         prios = h.get_file_priorities()
         if file_index < len(prios) and prios[file_index] < 4:
             h.file_priority(file_index, priority)
+            # Force immediate reannounce with left > 0 so trackers return full seeders
+            self._boost_handle(h)
+        elif s.num_peers == 0:
             self._boost_handle(h)
         return h, ti
 
@@ -969,6 +986,7 @@ class TorrentEngine:
 
                     if (
                         auto_stop
+                        and s.total_wanted > 0
                         and s.is_seeding
                         and self.active_streams.get(ih, 0) == 0
                         and ih not in self.user_paused
@@ -1091,6 +1109,48 @@ class TorrentEngine:
             raise KeyError("Không tìm thấy torrent")
         self._touch(ih)
         return self._serialize_torrent(ih, h)
+
+    def get_swarm_debug(self) -> dict[str, Any]:
+        """Return live per-torrent tracker/DHT diagnostics for cloud troubleshooting."""
+        torrents_dbg = []
+        for ih, h in list(self.handles.items()):
+            if not h.is_valid():
+                continue
+            s = h.status()
+            tr_summary = []
+            for t in h.trackers()[:25]:
+                tr_summary.append(
+                    {
+                        "url": t.get("url", ""),
+                        "tier": t.get("tier", 0),
+                        "verified": t.get("verified", False),
+                        "fails": t.get("fails", 0),
+                        "message": t.get("message", ""),
+                    }
+                )
+            torrents_dbg.append(
+                {
+                    "info_hash": ih,
+                    "state": str(s.state),
+                    "paused": bool(s.flags & lt.torrent_flags.paused),
+                    "auto_managed": bool(s.flags & lt.torrent_flags.auto_managed),
+                    "total_wanted": int(s.total_wanted),
+                    "num_peers": int(s.num_peers),
+                    "num_seeds": int(s.num_seeds),
+                    "list_peers": int(s.list_peers),
+                    "list_seeds": int(s.list_seeds),
+                    "connect_candidates": int(s.connect_candidates),
+                    "tracker_count": len(h.trackers()),
+                    "sample_trackers": tr_summary,
+                }
+            )
+        return {
+            "cloud_mode": self.cloud_mode,
+            "is_dht_running": bool(self.ses.is_dht_running()),
+            "listen_port": int(self.ses.listen_port()),
+            "tracker_pool": len(self.trackers),
+            "torrents": torrents_dbg,
+        }
 
     def get_snapshot(self) -> dict[str, Any]:
         torrents: list[dict[str, Any]] = []
