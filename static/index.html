@@ -1,0 +1,316 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>WEBTOR FREE — Tải &amp; Xem Torrent Trực Tuyến Max Speed</title>
+  <link rel="stylesheet" href="/static/styles.css?v=3" />
+</head>
+<body>
+  <div id="globalDropOverlay" class="drop-overlay hidden">
+    <div class="drop-overlay-box">
+      <div class="drop-icon">⬇</div>
+      <div class="drop-title">THẢ FILE .TORRENT VÀO ĐÂY</div>
+      <div class="drop-sub">Mở ngay cây thư mục • Tải trực tiếp / ZIP / Xem Video không giới hạn tốc độ</div>
+    </div>
+  </div>
+
+  <!-- OPTIONAL PASSWORD GATE (Shown only if ACCESS_PASSWORD env var is set) -->
+  <div id="authGate" class="auth-gate hidden">
+    <div class="auth-card">
+      <div class="logo-btn" style="cursor:default;margin-bottom:12px;">
+        <span class="logo-mark">W</span>
+        <span class="logo-text">WEBTOR <span class="logo-accent">FREE</span></span>
+      </div>
+      <h2>Yêu cầu mật khẩu truy cập</h2>
+      <p class="muted-small">Server này được bảo vệ bằng mật khẩu riêng tư.</p>
+      <form id="authForm" class="auth-form">
+        <input id="authPassword" type="password" placeholder="Nhập mật khẩu..." autocomplete="current-password" required />
+        <button type="submit" class="btn btn-primary btn-lg">Đăng nhập</button>
+      </form>
+      <div id="authError" class="auth-error"></div>
+    </div>
+  </div>
+
+  <header class="navbar">
+    <div class="nav-left">
+      <button id="btnGoHome" class="logo-btn" title="Về trang chủ">
+        <span class="logo-mark">W</span>
+        <span class="logo-text">WEBTOR <span class="logo-accent">FREE</span></span>
+      </button>
+      <span id="modePill" class="pill-unlimited">UNLIMITED • MAX SPEED</span>
+    </div>
+
+    <div class="nav-right">
+      <div id="navSpeedPill" class="speed-pill tabular">
+        <span id="navDlText">↓ 0 B/s</span>
+        <span class="sep">•</span>
+        <span id="navTrackerText">-- Trackers</span>
+      </div>
+      <span id="wsBadge" class="ws-badge offline" title="Trạng thái kết nối real-time">OFFLINE</span>
+      <button id="btnOpenLibrary" class="btn btn-ghost">Thư viện (<span id="libCount">0</span>)</button>
+      <button id="btnOpenSettings" class="btn btn-secondary">Cài đặt</button>
+    </div>
+  </header>
+
+  <main class="main-wrap">
+    <!-- VIEW 1: WEBTOR HERO HOME -->
+    <section id="viewHome" class="view-home">
+      <div class="hero">
+        <h1 class="hero-title">Tải &amp; Xem Torrent trực tiếp trên trình duyệt</h1>
+        <p class="hero-sub">
+          Giống Webtor.io nhưng <strong>miễn phí 100%</strong>, <strong>không giới hạn tốc độ</strong>, không quảng cáo — chạy thẳng trên server cloud của riêng bạn.
+        </p>
+
+        <div class="hero-card">
+          <form id="magnetForm" class="magnet-bar">
+            <input
+              id="magnetInput"
+              type="text"
+              autocomplete="off"
+              placeholder="Dán Magnet URI (magnet:?xt=urn:btih:...) hoặc Info-Hash 40 ký tự..."
+            />
+            <button type="submit" class="btn btn-primary btn-lg">Mở Torrent</button>
+          </form>
+
+          <div id="dropZone" class="drop-zone">
+            <input type="file" id="fileInput" accept=".torrent" multiple hidden />
+            <div class="drop-zone-inner">
+              <span class="drop-zone-icon">📂</span>
+              <span>
+                Kéo thả file <strong>.torrent</strong> vào đây hoặc
+                <button type="button" id="btnBrowseFiles" class="link-btn">chọn từ máy tính</button>
+              </span>
+            </div>
+          </div>
+        </div>
+
+        <div class="feature-pills">
+          <span class="fpill">⚡ Không giới hạn băng thông (TCP + PE + 80+ Trackers)</span>
+          <span class="fpill">🛡️ Server kết nối swarm — ẩn IP máy người xem</span>
+          <span class="fpill">🎬 Xem Video / MKV / Nghe nhạc trực tiếp</span>
+          <span class="fpill">📦 Tải từng file hoặc nén ZIP trực tiếp</span>
+          <span class="fpill">🔗 Link HTTP chuẩn Range cho IDM / VLC</span>
+        </div>
+      </div>
+
+      <div id="homeShelves" class="home-shelves">
+        <div id="localShelfCard" class="shelf-card hidden">
+          <div class="shelf-head">
+            <h2>File .torrent có sẵn trên máy</h2>
+            <button id="btnRefreshLocal" class="btn btn-ghost btn-sm">Quét lại</button>
+          </div>
+          <div id="localTorrentShelf" class="shelf-list">
+            <div class="empty-muted">Đang quét thư mục...</div>
+          </div>
+        </div>
+
+        <div class="shelf-card">
+          <div class="shelf-head">
+            <h2>Torrent đã mở gần đây</h2>
+            <span id="homeDiskInfo" class="muted-small tabular">Cache: 0 B / 4 GB</span>
+          </div>
+          <div id="recentLibraryShelf" class="shelf-list">
+            <div class="empty-muted">Chưa có torrent nào được mở. Hãy dán Magnet hoặc kéo thả file .torrent ở trên.</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- VIEW 2: WEBTOR TORRENT RESOURCE EXPLORER -->
+    <section id="viewExplorer" class="view-explorer hidden">
+      <div class="exp-header card">
+        <div class="exp-top-row">
+          <button id="btnBackHome" class="btn btn-ghost btn-sm">← Trang chủ</button>
+          <span id="expStateBadge" class="badge ready">Sẵn sàng</span>
+          <div class="exp-swarm tabular">
+            <span>Tải xuống: <strong id="expDl" class="cyan">0 B/s</strong></span>
+            <span>•</span>
+            <span>Seeds: <strong id="expSeeds">0</strong></span>
+            <span>•</span>
+            <span>Peers: <strong id="expPeers">0</strong></span>
+            <span>•</span>
+            <span id="expSize">0 B</span>
+          </div>
+        </div>
+
+        <h1 id="expTitle" class="exp-title">Đang tải...</h1>
+
+        <div id="expProgressWrap" class="exp-progress-wrap hidden">
+          <div class="progress-track">
+            <div id="expProgressFill" class="progress-fill" style="width:0%"></div>
+          </div>
+          <div class="exp-progress-meta tabular">
+            <span id="expProgressText">Đã cache trên server: 0%</span>
+            <span id="expExportNote" class="emerald"></span>
+          </div>
+        </div>
+
+        <div class="exp-actions">
+          <a id="btnZipRoot" class="btn btn-primary" href="#">📦 Tải toàn bộ (.ZIP)</a>
+          <button id="btnSharePage" class="btn btn-secondary">🔗 Chia sẻ Link Web</button>
+          <button id="btnDownloadAll" class="btn btn-secondary hidden">💾 Tải toàn bộ về máy</button>
+          <button id="btnSaveDisk" class="btn btn-ghost hidden">📁 Xuất ra thư mục lưu</button>
+          <button id="btnBoostPeer" class="btn btn-ghost">⚡ Boost Peer</button>
+          <button id="btnCopyMagnet" class="btn btn-ghost">🧲 Copy Magnet</button>
+          <button id="btnDeleteCurrent" class="btn btn-danger">🗑 Xóa</button>
+        </div>
+      </div>
+
+      <!-- METADATA LOADING STATE -->
+      <div id="expMetaLoading" class="card meta-loading hidden">
+        <div class="spinner"></div>
+        <div class="meta-loading-title">Đang lấy danh sách file (Metadata) từ DHT &amp; Trackers...</div>
+        <div class="meta-loading-sub">Server đang kết nối 5 DHT Routers + 80+ Public Trackers để nạp cây thư mục tức thì.</div>
+      </div>
+
+      <!-- INTEGRATED MEDIA & PREVIEW STAGE -->
+      <div id="mediaStage" class="card media-stage hidden">
+        <div class="media-head">
+          <div class="media-title-wrap">
+            <span id="mediaTypeBadge" class="badge downloading">PREVIEW</span>
+            <span id="mediaTitle" class="media-title"></span>
+          </div>
+          <div class="media-head-actions">
+            <a id="mediaDlBtn" class="btn btn-secondary btn-sm" href="#">⬇ Tải file này</a>
+            <button id="mediaCopyLinkBtn" class="btn btn-ghost btn-sm">🔗 Copy Link VLC</button>
+            <button id="btnCloseMedia" class="btn btn-ghost btn-sm">✕ Đóng</button>
+          </div>
+        </div>
+
+        <div id="videoWrap" class="video-wrap hidden">
+          <video id="videoPlayer" controls autoplay playsinline crossorigin="anonymous"></video>
+          <div class="video-controls-bar">
+            <div class="mode-group">
+              <span class="muted-small">Chế độ phát:</span>
+              <button type="button" class="btn btn-sm mode-btn active" data-mode="direct">Direct Stream (Nhanh nhất)</button>
+              <button type="button" class="btn btn-sm mode-btn" data-mode="remux">Remux MKV→MP4</button>
+              <button type="button" class="btn btn-sm mode-btn" data-mode="transcode">Transcode (Mọi codec)</button>
+            </div>
+            <div class="sub-group">
+              <input type="file" id="subtitleInput" accept=".srt,.vtt" hidden />
+              <button type="button" id="btnAddSubtitle" class="btn btn-ghost btn-sm">💬 Thêm phụ đề (.srt / .vtt)</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="audioWrap" class="audio-wrap hidden">
+          <audio id="audioPlayer" controls autoplay></audio>
+        </div>
+
+        <div id="imageWrap" class="image-wrap hidden">
+          <img id="imagePreview" alt="Preview" />
+        </div>
+
+        <div id="textWrap" class="text-wrap hidden">
+          <pre id="textPreview">Đang tải nội dung trực tiếp từ swarm...</pre>
+        </div>
+      </div>
+
+      <!-- INTERACTIVE FILE TREE BROWSER -->
+      <div id="fileBrowserCard" class="card file-browser hidden">
+        <div class="fb-toolbar">
+          <div id="breadcrumbs" class="breadcrumbs"></div>
+          <div class="fb-right">
+            <a id="btnZipFolder" class="btn btn-secondary btn-sm hidden" href="#">📦 Tải thư mục này (.ZIP)</a>
+            <input id="fileSearch" type="text" class="fb-search" placeholder="Tìm file trong torrent..." />
+          </div>
+        </div>
+
+        <div id="fileTreeRows" class="ft-rows"></div>
+      </div>
+    </section>
+  </main>
+
+  <!-- LIBRARY SLIDE-OVER DRAWER -->
+  <div id="libraryDrawer" class="drawer hidden">
+    <div class="drawer-backdrop"></div>
+    <div class="drawer-panel">
+      <div class="drawer-head">
+        <h3>Thư viện Torrent</h3>
+        <button id="btnCloseLibrary" class="btn btn-ghost btn-sm">Đóng</button>
+      </div>
+      <div id="drawerList" class="drawer-list"></div>
+      <div class="drawer-foot">
+        <span id="drawerCacheInfo" class="muted-small tabular">Cache: 0 B</span>
+        <button id="btnDrawerClearCache" class="btn btn-danger btn-sm">Dọn toàn bộ Cache</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MAX SPEED & CACHE SETTINGS MODAL -->
+  <div id="settingsModal" class="modal hidden">
+    <div class="modal-backdrop"></div>
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3>Cài đặt Max Speed &amp; Cache Server</h3>
+        <button id="btnCloseSettings" class="btn btn-ghost btn-sm">Đóng</button>
+      </div>
+      <div class="modal-body">
+        <div class="lan-box">
+          <div>
+            <div id="shareUrlLabel" class="lan-label">Địa chỉ Web truy cập:</div>
+            <div id="lanUrlText" class="lan-url tabular"></div>
+          </div>
+          <button type="button" id="btnCopyLanUrl" class="btn btn-secondary btn-sm">Copy</button>
+        </div>
+
+        <div class="preset-row">
+          <button type="button" class="btn btn-primary btn-sm preset-btn" data-preset="max">⚡ MAX SPEED (Không giới hạn)</button>
+          <button type="button" class="btn btn-secondary btn-sm preset-btn" data-preset="balanced">Cân bằng</button>
+          <button type="button" class="btn btn-secondary btn-sm preset-btn" data-preset="eco">Tiết kiệm</button>
+        </div>
+
+        <label id="savePathField" class="field hidden">
+          <span>Thư mục lưu file cục bộ (chỉ Local Mode)</span>
+          <input type="text" id="cfgSavePath" />
+        </label>
+
+        <div class="field-grid">
+          <label class="field">
+            <span>Số kết nối tối đa (Peers)</span>
+            <input type="number" id="cfgConnections" min="20" max="5000" />
+          </label>
+          <label class="field">
+            <span>Số torrent song song</span>
+            <input type="number" id="cfgActiveDownloads" min="1" max="200" />
+          </label>
+          <label class="field">
+            <span>Giới hạn Download (KB/s, 0 = Không giới hạn)</span>
+            <input type="number" id="cfgDlLimit" min="0" />
+          </label>
+          <label class="field">
+            <span>Giới hạn Upload (KB/s, 0 = Không giới hạn)</span>
+            <input type="number" id="cfgUlLimit" min="0" />
+          </label>
+          <label class="field">
+            <span>Hạn mức Cache tự dọn LRU (GB)</span>
+            <input type="number" id="cfgMaxCacheGb" min="0.5" max="500" step="0.5" />
+          </label>
+          <label class="field">
+            <span>Tự dọn sau nhàn rỗi (phút, 0 = tắt)</span>
+            <input type="number" id="cfgCacheTtl" min="0" max="10080" />
+          </label>
+        </div>
+
+        <label class="check-inline">
+          <input type="checkbox" id="cfgAutoStopSeeding" />
+          <span>Tự ngắt Seeding khi hoàn tất để giữ 100% băng thông tải</span>
+        </label>
+
+        <div class="settings-tools">
+          <button type="button" id="btnRefreshTrackers" class="btn btn-secondary btn-sm">Làm mới Public Trackers</button>
+          <button type="button" id="btnClearCache" class="btn btn-danger btn-sm">Dọn Cache (<span id="cfgCacheSize">0 B</span>)</button>
+          <span id="trackerRefreshStatus" class="muted-small"></span>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button id="btnSaveSettings" class="btn btn-primary">Lưu &amp; Áp dụng ngay</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toastStack" class="toast-stack"></div>
+  <script src="/static/app.js?v=3"></script>
+</body>
+</html>
