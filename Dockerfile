@@ -4,7 +4,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     WEBTOR_CLOUD=1 \
     PORT=8080 \
-    MAX_CACHE_GB=4.0 \
+    MAX_CACHE_GB=6.0 \
     CACHE_TTL_MINUTES=60
 
 RUN apt-get update \
@@ -17,7 +17,7 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY engine.py server.py zip_stream.py ./
-COPY static ./static
+COPY docs ./docs
 
 RUN mkdir -p /app/data/cache /app/data/torrents
 

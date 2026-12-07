@@ -1,4 +1,15 @@
+const WEBRTC_TRACKERS = [
+  "wss://tracker.openwebtorrent.com",
+  "wss://tracker.webtorrent.dev",
+  "wss://tracker.btorrent.xyz",
+  "wss://tracker.fastcast.nz",
+];
+const WEBTORRENT_CDN = "https://cdn.jsdelivr.net/npm/webtorrent@1.9.7/webtorrent.min.js";
+const LOCAL_DEFAULT_ENGINE = "http://127.0.0.1:8765";
+
 const state = {
+  mode: "init", // "backend" | "webrtc"
+  apiBase: "",  // "" for same-origin backend, or "http://127.0.0.1:8765" / "https://..."
   snapshot: null,
   authToken: "",
   cloudMode: true,
@@ -9,6 +20,9 @@ const state = {
   subtitleUrl: null,
   lastTreeKey: "",
   ws: null,
+  wtClient: null,
+  wtTorrents: new Map(), // infoHash -> WebTorrent torrent object
+  wtTimer: null,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -23,6 +37,18 @@ const ICONS = {
   exe: "⚙️",
   other: "📎",
 };
+
+function classifyName(name) {
+  const m = String(name || "").toLowerCase().match(/\.([a-z0-9]+)$/);
+  const ext = m ? `.${m[1]}` : "";
+  if ([".mp4", ".m4v", ".webm", ".mkv", ".avi", ".mov", ".ts", ".flv", ".ogv"].includes(ext)) return "video";
+  if ([".mp3", ".flac", ".wav", ".ogg", ".m4a", ".aac", ".opus"].includes(ext)) return "audio";
+  if ([".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".svg"].includes(ext)) return "image";
+  if ([".nfo", ".txt", ".md", ".log", ".srt", ".vtt", ".json", ".xml", ".ini", ".cfg"].includes(ext)) return "text";
+  if ([".zip", ".7z", ".rar", ".tar", ".gz", ".xz", ".iso"].includes(ext)) return "archive";
+  if ([".exe", ".msi", ".dmg", ".apk", ".pkg", ".deb"].includes(ext)) return "exe";
+  return "other";
+}
 
 function fmtBytes(bytes) {
   if (!bytes || bytes <= 0) return "0 B";
@@ -48,10 +74,16 @@ function esc(str) {
     .replace(/"/g, "&quot;");
 }
 
+function apiUrl(path) {
+  const base = state.apiBase.replace(/\/+$/, "");
+  return `${base}${path}`;
+}
+
 function withToken(path) {
-  if (!state.authToken) return path;
-  const sep = path.includes("?") ? "&" : "?";
-  return `${path}${sep}token=${encodeURIComponent(state.authToken)}`;
+  const full = apiUrl(path);
+  if (!state.authToken) return full;
+  const sep = full.includes("?") ? "&" : "?";
+  return `${full}${sep}token=${encodeURIComponent(state.authToken)}`;
 }
 
 function toast(msg, isErr = false) {
@@ -59,7 +91,7 @@ function toast(msg, isErr = false) {
   el.className = `toast${isErr ? " err" : ""}`;
   el.textContent = msg;
   $("toastStack").appendChild(el);
-  setTimeout(() => el.remove(), 3500);
+  setTimeout(() => el.remove(), 3800);
 }
 
 async function copyText(text, label = "Đã copy") {
@@ -77,8 +109,8 @@ async function copyText(text, label = "Đã copy") {
   }
 }
 
-async function apiJson(url, opts = {}) {
-  const res = await fetch(url, opts);
+async function apiJson(path, opts = {}) {
+  const res = await fetch(apiUrl(path), { credentials: "include", ...opts });
   const data = await res.json().catch(() => ({}));
   if (res.status === 401) {
     $("authGate").classList.remove("hidden");
@@ -87,14 +119,185 @@ async function apiJson(url, opts = {}) {
   return data;
 }
 
+async function probeHealth(baseUrl, timeoutMs = 1500) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const clean = baseUrl.replace(/\/+$/, "");
+    const res = await fetch(`${clean}/health`, { signal: ctrl.signal, cache: "no-store" });
+    if (!res.ok) return null;
+    const j = await res.json();
+    return j && j.status === "ok" ? j : null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function getTorrentByHash(hash) {
   if (!state.snapshot || !hash) return null;
   return (state.snapshot.torrents || []).find((t) => t.info_hash === hash) || null;
 }
 
-function applyModeLayout(isCloud) {
-  state.cloudMode = Boolean(isCloud);
-  $("modePill").textContent = isCloud ? "CLOUD • UNLIMITED MAX SPEED" : "LOCAL • UNLIMITED MAX SPEED";
+/* WEBTORRENT BROWSER FALLBACK ENGINE (Pure GitHub Pages Mode) */
+function loadWebTorrentScript() {
+  if (window.WebTorrent) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const sc = document.createElement("script");
+    sc.src = WEBTORRENT_CDN;
+    sc.async = true;
+    sc.onload = () => (window.WebTorrent ? resolve() : reject(new Error("WebTorrent không khả dụng")));
+    sc.onerror = () => reject(new Error("Không nạp được WebTorrent CDN"));
+    document.head.appendChild(sc);
+  });
+}
+
+async function ensureWebTorrentClient() {
+  if (state.wtClient) return state.wtClient;
+  await loadWebTorrentScript();
+  state.wtClient = new window.WebTorrent();
+  state.wtClient.on("error", (err) => toast(err.message || "Lỗi WebRTC", true));
+  if (!state.wtTimer) {
+    state.wtTimer = setInterval(() => {
+      if (state.mode === "webrtc") renderSnapshot(buildWebRtcSnapshot());
+    }, 600);
+  }
+  return state.wtClient;
+}
+
+function buildWebRtcSnapshot() {
+  const torrents = [];
+  let dl = 0, ul = 0, peers = 0;
+
+  for (const [ih, t] of state.wtTorrents.entries()) {
+    const ready = Boolean(t.ready);
+    const files = (t.files || []).map((f, idx) => {
+      const fprog = Math.round((f.progress || 0) * 1000) / 10;
+      return {
+        index: idx,
+        path: f.path.replace(/\\/g, "/"),
+        name: f.name,
+        size: f.length || 0,
+        downloaded: f.downloaded || 0,
+        progress: Math.min(100, fprog),
+        priority: 4,
+        media_type: classifyName(f.name),
+      };
+    });
+    const tDl = t.downloadSpeed || 0;
+    const tUl = t.uploadSpeed || 0;
+    const tPeers = t.numPeers || 0;
+    dl += tDl;
+    ul += tUl;
+    peers += tPeers;
+
+    let stateKey = "downloading_metadata";
+    let stateLabel = "Đang tìm metadata (WebRTC)...";
+    if (ready) {
+      if (t.done) {
+        stateKey = "completed";
+        stateLabel = "Hoàn tất";
+      } else if (tPeers > 0 || tDl > 0) {
+        stateKey = "downloading";
+        stateLabel = "Đang tải (WebRTC)";
+      } else {
+        stateKey = "ready";
+        stateLabel = "Sẵn sàng (WebRTC)";
+      }
+    }
+
+    torrents.push({
+      info_hash: ih,
+      name: t.name || ih,
+      magnet: t.magnetURI || `magnet:?xt=urn:btih:${ih}`,
+      has_metadata: ready,
+      state_key: stateKey,
+      state_label: stateLabel,
+      progress: Math.round((t.progress || 0) * 10000) / 100,
+      download_rate: tDl,
+      upload_rate: tUl,
+      num_peers: tPeers,
+      num_seeds: tPeers,
+      total_size: t.length || 0,
+      total_cached: t.downloaded || 0,
+      added_at: t._addedAt || 0,
+      files,
+    });
+  }
+  torrents.sort((a, b) => (b.added_at || 0) - (a.added_at || 0));
+  return {
+    global: {
+      cloud_mode: true,
+      webrtc_mode: true,
+      download_rate: dl,
+      upload_rate: ul,
+      peak_download_rate: dl,
+      active_peers: peers,
+      tracker_count: WEBRTC_TRACKERS.length,
+      dht_routers: 0,
+      disk_free: 0,
+      cache_bytes: 0,
+      max_cache_bytes: 0,
+      torrent_count: torrents.length,
+      has_ffmpeg: false,
+      lan_ip: "",
+    },
+    config: {},
+    torrents,
+  };
+}
+
+async function openInWebRtc(source) {
+  const client = await ensureWebTorrentClient();
+  return new Promise((resolve, reject) => {
+    try {
+      const t = client.add(source, { announce: WEBRTC_TRACKERS });
+      t._addedAt = Date.now();
+      const register = () => {
+        if (!t.infoHash) return;
+        const ih = t.infoHash.toLowerCase();
+        state.wtTorrents.set(ih, t);
+        renderSnapshot(buildWebRtcSnapshot());
+        resolve({ info_hash: ih, name: t.name || ih });
+      };
+      if (t.infoHash) register();
+      t.once("infoHash", register);
+      t.once("metadata", () => {
+        if (t.infoHash) {
+          state.wtTorrents.set(t.infoHash.toLowerCase(), t);
+          renderSnapshot(buildWebRtcSnapshot());
+        }
+      });
+      t.on("error", (err) => reject(err));
+    } catch (err) {
+      reject(err);
+    }
+  });
+}
+
+/* MODE LAYOUT */
+function applyModeUI() {
+  const isBackend = state.mode === "backend";
+  const isCloud = !isBackend || Boolean(state.snapshot?.global?.cloud_mode);
+  state.cloudMode = isCloud;
+
+  $("webrtcNotice").classList.toggle("hidden", isBackend);
+  $("backendSettingsSection").classList.toggle("hidden", !isBackend);
+  $("btnSaveSettings").classList.toggle("hidden", !isBackend);
+  $("btnZipRoot").classList.toggle("hidden", !isBackend);
+  $("btnDrawerClearCache").classList.toggle("hidden", !isBackend);
+
+  if (isBackend) {
+    $("modePill").textContent = isCloud ? "MAX SPEED ENGINE • CLOUD" : "MAX SPEED ENGINE • LOCAL";
+    $("modePill").className = "pill-unlimited";
+  } else {
+    $("modePill").textContent = "GITHUB PAGES • BROWSER WEBRTC";
+    $("modePill").className = "pill-unlimited webrtc";
+    $("wsBadge").textContent = "WEBRTC";
+    $("wsBadge").className = "ws-badge webrtc";
+  }
+
   $("localShelfCard").classList.toggle("hidden", isCloud);
   $("homeShelves").classList.toggle("single", isCloud);
   $("btnDownloadAll").classList.toggle("hidden", isCloud);
@@ -102,7 +305,15 @@ function applyModeLayout(isCloud) {
   if (isCloud) $("btnSaveDisk").classList.add("hidden");
 }
 
-/* ROUTING */
+/* ROUTING (Hash routing works on both GitHub Pages and Python Backend) */
+function parseRouteHash() {
+  const hm = location.hash.match(/^#\/t\/([0-9a-fA-F]{40})$/);
+  if (hm) return hm[1].toLowerCase();
+  const pm = location.pathname.match(/^\/t\/([0-9a-fA-F]{40})$/);
+  if (pm) return pm[1].toLowerCase();
+  return null;
+}
+
 function openExplorer(infoHash, pushUrl = true) {
   const hash = infoHash.toLowerCase();
   const changed = state.currentHash !== hash;
@@ -115,7 +326,7 @@ function openExplorer(infoHash, pushUrl = true) {
     state.lastTreeKey = "";
   }
   if (pushUrl) {
-    history.pushState({ hash }, "", `/t/${hash}`);
+    location.hash = `#/t/${hash}`;
   }
   $("viewHome").classList.add("hidden");
   $("viewExplorer").classList.remove("hidden");
@@ -128,15 +339,15 @@ function goHome(pushUrl = true) {
   state.cwdPath = "";
   closeMediaStage();
   if (pushUrl) {
-    history.pushState({}, "", "/");
+    history.pushState({}, "", location.pathname + location.search);
   }
   $("viewExplorer").classList.add("hidden");
   $("viewHome").classList.remove("hidden");
-  if (!state.cloudMode) refreshLocalShelf();
+  if (state.mode === "backend" && !state.cloudMode) refreshLocalShelf();
   renderHomeLibrary();
 }
 
-/* MEDIA STAGE (Independent from 500ms WS ticks) */
+/* MEDIA STAGE */
 function closeMediaStage() {
   state.media = null;
   const vp = $("videoPlayer");
@@ -183,6 +394,46 @@ async function openMediaPreview(t, file) {
   $("mediaStage").classList.remove("hidden");
   $("mediaTitle").textContent = file.name;
   $("mediaTypeBadge").textContent = file.media_type.toUpperCase();
+
+  if (state.mode === "webrtc") {
+    $("mediaCopyLinkBtn").classList.add("hidden");
+    $("videoControlsBar").classList.add("hidden");
+    const wt = state.wtTorrents.get(t.info_hash);
+    const wf = wt?.files?.[file.index];
+    if (!wf) return;
+
+    $("mediaDlBtn").href = "#";
+    $("mediaDlBtn").onclick = (ev) => {
+      ev.preventDefault();
+      downloadWebRtcFile(wf);
+    };
+
+    if (file.media_type === "video") {
+      $("videoWrap").classList.remove("hidden");
+      wf.renderTo($("videoPlayer"), { autoplay: true });
+    } else if (file.media_type === "audio") {
+      $("audioWrap").classList.remove("hidden");
+      wf.renderTo($("audioPlayer"), { autoplay: true });
+    } else if (file.media_type === "image") {
+      $("imageWrap").classList.remove("hidden");
+      wf.getBlobURL((err, url) => {
+        if (!err && url) $("imagePreview").src = url;
+      });
+    } else if (file.media_type === "text") {
+      $("textWrap").classList.remove("hidden");
+      $("textPreview").textContent = "Đang tải nội dung qua WebRTC...";
+      wf.getBuffer((err, buf) => {
+        if (err) $("textPreview").textContent = `Lỗi: ${err.message}`;
+        else $("textPreview").textContent = new TextDecoder("utf-8", { fatal: false }).decode(buf);
+      });
+    }
+    return;
+  }
+
+  // Backend Mode
+  $("mediaCopyLinkBtn").classList.remove("hidden");
+  $("videoControlsBar").classList.remove("hidden");
+  $("mediaDlBtn").onclick = null;
   $("mediaDlBtn").href = withToken(`/dl/${t.info_hash}/${file.index}/${encodeURIComponent(file.name)}`);
 
   const hasFfmpeg = Boolean(state.snapshot?.global?.has_ffmpeg);
@@ -208,7 +459,7 @@ async function openMediaPreview(t, file) {
     $("textWrap").classList.remove("hidden");
     $("textPreview").textContent = "Đang tải nội dung trực tiếp từ swarm (Max Speed)...";
     try {
-      const res = await fetch(withToken(`/stream/${t.info_hash}/${file.index}`));
+      const res = await fetch(withToken(`/stream/${t.info_hash}/${file.index}`), { credentials: "include" });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const buf = await res.arrayBuffer();
       const txt = new TextDecoder("utf-8", { fatal: false }).decode(buf);
@@ -222,19 +473,27 @@ async function openMediaPreview(t, file) {
   $("mediaStage").scrollIntoView({ behavior: "smooth", block: "nearest" });
 }
 
+function downloadWebRtcFile(wf) {
+  toast(`Đang kéo ${wf.name} qua WebRTC...`);
+  wf.getBlobURL((err, url) => {
+    if (err || !url) return toast(err?.message || "Chưa tìm thấy WebRTC peer", true);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = wf.name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  });
+}
+
 function srtToVtt(srt) {
   return "WEBVTT\n\n" + srt.replace(/\r+/g, "").replace(/(\d{2}:\d{2}:\d{2}),(\d{3})/g, "$1.$2");
 }
 
-/* FILE TREE BUILDER */
+/* FILE TREE */
 function getCurrentDirectoryItems(files, cwd, query) {
   const q = query.trim().toLowerCase();
-  if (q) {
-    return {
-      folders: [],
-      files: files.filter((f) => f.path.toLowerCase().includes(q)),
-    };
-  }
+  if (q) return { folders: [], files: files.filter((f) => f.path.toLowerCase().includes(q)) };
 
   const prefix = cwd ? `${cwd}/` : "";
   const folderMap = new Map();
@@ -259,9 +518,10 @@ function getCurrentDirectoryItems(files, cwd, query) {
     }
   }
 
-  const folders = Array.from(folderMap.values()).sort((a, b) => a.name.localeCompare(b.name));
-  directFiles.sort((a, b) => a.name.localeCompare(b.name));
-  return { folders, files: directFiles };
+  return {
+    folders: Array.from(folderMap.values()).sort((a, b) => a.name.localeCompare(b.name)),
+    files: directFiles.sort((a, b) => a.name.localeCompare(b.name)),
+  };
 }
 
 function renderBreadcrumbs(rootLabel) {
@@ -276,7 +536,7 @@ function renderBreadcrumbs(rootLabel) {
   $("breadcrumbs").innerHTML = html;
 
   const zipFolderBtn = $("btnZipFolder");
-  if (state.cwdPath && state.currentHash) {
+  if (state.mode === "backend" && state.cwdPath && state.currentHash) {
     zipFolderBtn.classList.remove("hidden");
     zipFolderBtn.href = withToken(`/zip/${state.currentHash}?prefix=${encodeURIComponent(state.cwdPath)}`);
   } else {
@@ -295,6 +555,7 @@ function renderExplorer() {
     return;
   }
 
+  const isBackend = state.mode === "backend";
   $("expTitle").textContent = t.name;
   $("expStateBadge").textContent = t.state_label;
   $("expStateBadge").className = `badge ${t.state_key}`;
@@ -302,17 +563,18 @@ function renderExplorer() {
   $("expSeeds").textContent = t.num_seeds;
   $("expPeers").textContent = t.num_peers;
   $("expSize").textContent = t.total_size ? fmtBytes(t.total_size) : "Đang lấy kích thước...";
-  $("btnZipRoot").href = withToken(`/zip/${t.info_hash}`);
+  if (isBackend) $("btnZipRoot").href = withToken(`/zip/${t.info_hash}`);
 
   const showProg = t.total_cached > 0 || t.full_download;
   $("expProgressWrap").classList.toggle("hidden", !showProg);
   if (showProg) {
     $("expProgressFill").style.width = `${Math.min(100, t.progress)}%`;
     $("expProgressFill").className = `progress-fill${t.progress >= 100 ? " done" : ""}`;
-    $("expProgressText").textContent = `Đã cache trên server: ${t.progress.toFixed(1)}% (${fmtBytes(t.total_cached)} / ${fmtBytes(t.total_size)})`;
+    $("expProgressText").textContent = `Đã tải: ${t.progress.toFixed(1)}% (${fmtBytes(t.total_cached)} / ${fmtBytes(t.total_size)})`;
     $("expExportNote").textContent = t.exported ? "✓ Đã xuất ra thư mục lưu" : "";
   }
-  $("btnSaveDisk").classList.toggle("hidden", state.cloudMode || t.total_cached <= 0);
+  $("btnSaveDisk").classList.toggle("hidden", !isBackend || state.cloudMode || t.total_cached <= 0);
+  $("btnBoostPeer").classList.toggle("hidden", !isBackend);
 
   if (!t.has_metadata) {
     $("expMetaLoading").classList.remove("hidden");
@@ -336,6 +598,7 @@ function renderExplorer() {
 
   const { folders, files: directFiles } = getCurrentDirectoryItems(files, state.cwdPath, state.searchQuery);
   const treeKey = JSON.stringify({
+    mode: state.mode,
     ih: t.info_hash,
     cwd: state.cwdPath,
     q: state.searchQuery,
@@ -349,7 +612,9 @@ function renderExplorer() {
 
   let rowsHtml = "";
   for (const dir of folders) {
-    const zipHref = withToken(`/zip/${t.info_hash}?prefix=${encodeURIComponent(dir.path)}`);
+    const zipBtn = isBackend
+      ? `<a class="btn btn-ghost btn-sm btn-stop-prop" href="${withToken(`/zip/${t.info_hash}?prefix=${encodeURIComponent(dir.path)}`)}">📦 Tải ZIP</a>`
+      : "";
     rowsHtml += `
       <div class="ft-row folder" data-folder="${esc(dir.path)}">
         <div class="ft-main">
@@ -360,7 +625,7 @@ function renderExplorer() {
           </div>
         </div>
         <div class="ft-actions">
-          <a class="btn btn-ghost btn-sm btn-stop-prop" href="${zipHref}">📦 Tải ZIP</a>
+          ${zipBtn}
           <button class="btn btn-secondary btn-sm">Mở →</button>
         </div>
       </div>
@@ -370,13 +635,13 @@ function renderExplorer() {
   for (const f of directFiles) {
     const canPreview = ["video", "audio", "image", "text"].includes(f.media_type);
     const playLabel = f.media_type === "video" || f.media_type === "audio" ? "▶ Phát" : "👁 Xem";
-    const dlPath = withToken(`/dl/${t.info_hash}/${f.index}/${encodeURIComponent(f.name)}`);
+    const dlUrl = isBackend ? withToken(`/dl/${t.info_hash}/${f.index}/${encodeURIComponent(f.name)}`) : "";
     let tagClass = "";
     let tagText = "Sẵn sàng";
     if (f.progress >= 100) {
       tagClass = "done";
-      tagText = "Đã cache 100%";
-    } else if (f.progress > 0 || f.priority > 0) {
+      tagText = "100%";
+    } else if (f.progress > 0) {
       tagClass = "active";
       tagText = `Đang kéo ${f.progress.toFixed(1)}%`;
     }
@@ -395,8 +660,10 @@ function renderExplorer() {
         </div>
         <div class="ft-actions">
           ${canPreview ? `<button class="btn btn-primary btn-sm btn-preview" data-idx="${f.index}">${playLabel}</button>` : ""}
-          <a class="btn btn-secondary btn-sm" href="${dlPath}">⬇ Tải trực tiếp</a>
-          <button class="btn btn-ghost btn-sm btn-copy-dl" data-dl="${dlPath}">🔗 Link IDM</button>
+          ${isBackend
+            ? `<a class="btn btn-secondary btn-sm" href="${dlUrl}">⬇ Tải trực tiếp</a>
+               <button class="btn btn-ghost btn-sm btn-copy-dl" data-dl="${esc(dlUrl)}">🔗 Link IDM</button>`
+            : `<button class="btn btn-secondary btn-sm btn-wt-dl" data-idx="${f.index}">⬇ Tải (WebRTC)</button>`}
         </div>
       </div>
     `;
@@ -409,7 +676,9 @@ function renderHomeLibrary() {
   const g = state.snapshot?.global || {};
   const torrents = state.snapshot?.torrents || [];
   $("libCount").textContent = torrents.length;
-  $("homeDiskInfo").textContent = `Cache: ${fmtBytes(g.cache_bytes || 0)} / ${fmtBytes(g.max_cache_bytes || 0)} • Trống: ${fmtBytes(g.disk_free || 0)}`;
+  $("homeDiskInfo").textContent = state.mode === "backend"
+    ? `Cache: ${fmtBytes(g.cache_bytes || 0)} / ${fmtBytes(g.max_cache_bytes || 0)} • Trống: ${fmtBytes(g.disk_free || 0)}`
+    : `WebRTC Trackers: ${WEBRTC_TRACKERS.length} • Trực tiếp trên trình duyệt`;
 
   const html = torrents.length
     ? torrents.map((t) => `
@@ -425,7 +694,9 @@ function renderHomeLibrary() {
 
   $("recentLibraryShelf").innerHTML = html;
 
-  $("drawerCacheInfo").textContent = `Cache: ${fmtBytes(g.cache_bytes || 0)} / ${fmtBytes(g.max_cache_bytes || 0)}`;
+  $("drawerCacheInfo").textContent = state.mode === "backend"
+    ? `Cache: ${fmtBytes(g.cache_bytes || 0)} / ${fmtBytes(g.max_cache_bytes || 0)}`
+    : `Chế độ Browser WebRTC`;
   $("drawerList").innerHTML = torrents.length
     ? torrents.map((t) => `
       <div class="shelf-item">
@@ -442,8 +713,8 @@ function renderHomeLibrary() {
 
 function renderSnapshot(snap) {
   state.snapshot = snap;
+  applyModeUI();
   const g = snap.global;
-  applyModeLayout(g.cloud_mode);
   $("navDlText").textContent = `↓ ${fmtSpeed(g.download_rate)}`;
   $("navTrackerText").textContent = `${g.tracker_count} Trackers • ${g.active_peers} Peers`;
   $("navSpeedPill").classList.toggle("active", g.download_rate > 0);
@@ -454,7 +725,7 @@ function renderSnapshot(snap) {
 }
 
 async function refreshLocalShelf() {
-  if (state.cloudMode) return;
+  if (state.mode !== "backend" || state.cloudMode) return;
   try {
     const data = await apiJson("/api/folder-torrents");
     const items = data.torrents || [];
@@ -475,6 +746,18 @@ async function refreshLocalShelf() {
 async function uploadTorrentFiles(fileList) {
   const files = Array.from(fileList || []).filter((f) => f.name.toLowerCase().endsWith(".torrent"));
   if (!files.length) return toast("Vui lòng chọn file .torrent hợp lệ", true);
+
+  if (state.mode === "webrtc") {
+    try {
+      const opened = await openInWebRtc(files[0]);
+      toast(`Đã mở ${opened.name} (WebRTC)`);
+      openExplorer(opened.info_hash);
+    } catch (err) {
+      toast(err.message || "Không đọc được file .torrent", true);
+    }
+    return;
+  }
+
   const fd = new FormData();
   for (const f of files) fd.append("files", f);
   try {
@@ -491,9 +774,18 @@ async function uploadTorrentFiles(fileList) {
 }
 
 function connectWs() {
+  if (state.mode !== "backend") return;
   if (state.ws && state.ws.readyState <= 1) return;
-  const proto = location.protocol === "https:" ? "wss" : "ws";
-  const ws = new WebSocket(`${proto}://${location.host}${withToken("/ws")}`);
+
+  let wsBase;
+  if (state.apiBase) {
+    const u = new URL(state.apiBase);
+    wsBase = `${u.protocol === "https:" ? "wss:" : "ws:"}//${u.host}`;
+  } else {
+    wsBase = `${location.protocol === "https:" ? "wss:" : "ws:"}//${location.host}`;
+  }
+  const tok = state.authToken ? `?token=${encodeURIComponent(state.authToken)}` : "";
+  const ws = new WebSocket(`${wsBase}/ws${tok}`);
   state.ws = ws;
   ws.onopen = () => {
     $("wsBadge").textContent = "LIVE";
@@ -506,10 +798,70 @@ function connectWs() {
     } catch {}
   };
   ws.onclose = () => {
+    if (state.mode !== "backend") return;
     $("wsBadge").textContent = "OFFLINE";
     $("wsBadge").className = "ws-badge offline";
-    setTimeout(connectWs, 1800);
+    setTimeout(connectWs, 2000);
   };
+}
+
+async function activateBackendMode(baseUrl) {
+  if (state.ws) {
+    state.ws.close();
+    state.ws = null;
+  }
+  state.mode = "backend";
+  state.apiBase = baseUrl.replace(/\/+$/, "");
+
+  const auth = await apiJson("/api/auth/status");
+  if (auth.auth_required && !auth.authenticated) {
+    $("authGate").classList.remove("hidden");
+    return;
+  }
+  state.authToken = auth.token || "";
+  connectWs();
+  const snap = await apiJson("/api/state");
+  renderSnapshot(snap);
+  if (!snap.global.cloud_mode) refreshLocalShelf();
+}
+
+function activateWebRtcMode() {
+  if (state.ws) {
+    state.ws.close();
+    state.ws = null;
+  }
+  state.mode = "webrtc";
+  state.apiBase = "";
+  renderSnapshot(buildWebRtcSnapshot());
+}
+
+function openSettingsModal() {
+  $("cfgEngineUrl").value = state.apiBase || localStorage.getItem("webtor_engine_url") || "";
+  $("engineConnectStatus").textContent = state.mode === "backend"
+    ? `Đang kết nối Max-Speed Engine (${state.apiBase || location.origin})`
+    : "Đang chạy chế độ Browser WebRTC (chưa nối Engine backend)";
+
+  const cfg = state.snapshot?.config || {};
+  const g = state.snapshot?.global || {};
+  if (state.mode === "backend") {
+    if (g.cloud_mode) {
+      $("shareUrlLabel").textContent = "Địa chỉ Web truy cập:";
+      $("lanUrlText").textContent = location.origin + location.pathname;
+    } else {
+      $("shareUrlLabel").textContent = "Truy cập từ điện thoại / TV / máy khác cùng Wi-Fi:";
+      $("lanUrlText").textContent = `http://${g.lan_ip || "127.0.0.1"}:${g.port || 8765}`;
+    }
+    $("cfgSavePath").value = cfg.default_save_path || "";
+    $("cfgConnections").value = cfg.connections_limit ?? 2000;
+    $("cfgActiveDownloads").value = cfg.active_downloads ?? 50;
+    $("cfgDlLimit").value = Math.round((cfg.download_rate_limit || 0) / 1024);
+    $("cfgUlLimit").value = Math.round((cfg.upload_rate_limit || 0) / 1024);
+    $("cfgMaxCacheGb").value = cfg.max_cache_gb ?? 4.0;
+    $("cfgCacheTtl").value = cfg.cache_ttl_minutes ?? 60;
+    $("cfgAutoStopSeeding").checked = cfg.auto_stop_seeding !== false;
+  }
+  $("trackerRefreshStatus").textContent = "";
+  $("settingsModal").classList.remove("hidden");
 }
 
 function bindEvents() {
@@ -525,7 +877,9 @@ function bindEvents() {
       state.authToken = res.token || "";
       $("authPassword").value = "";
       $("authGate").classList.add("hidden");
-      await bootstrapAuthenticated();
+      connectWs();
+      const snap = await apiJson("/api/state");
+      renderSnapshot(snap);
     } catch (err) {
       $("authError").textContent = err.message;
     }
@@ -533,17 +887,31 @@ function bindEvents() {
 
   $("btnGoHome").addEventListener("click", () => goHome(true));
   $("btnBackHome").addEventListener("click", () => goHome(true));
+  $("btnQuickConnectEngine").addEventListener("click", openSettingsModal);
 
-  window.addEventListener("popstate", () => {
-    const m = location.pathname.match(/^\/t\/([0-9a-fA-F]{40})$/);
-    if (m) openExplorer(m[1], false);
+  window.addEventListener("hashchange", () => {
+    const h = parseRouteHash();
+    if (h) openExplorer(h, false);
     else goHome(false);
   });
 
   $("magnetForm").addEventListener("submit", async (e) => {
     e.preventDefault();
-    const magnet = $("magnetInput").value.trim();
+    let magnet = $("magnetInput").value.trim();
     if (!magnet) return toast("Hãy dán Magnet URI hoặc Info-Hash", true);
+    if (/^[0-9a-fA-F]{40}$/.test(magnet)) magnet = `magnet:?xt=urn:btih:${magnet.toLowerCase()}`;
+
+    if (state.mode === "webrtc") {
+      try {
+        const opened = await openInWebRtc(magnet);
+        $("magnetInput").value = "";
+        openExplorer(opened.info_hash);
+      } catch (err) {
+        toast(err.message || "Magnet không hợp lệ", true);
+      }
+      return;
+    }
+
     try {
       const res = await apiJson("/api/open/magnet", {
         method: "POST",
@@ -599,7 +967,6 @@ function bindEvents() {
   });
 
   $("btnRefreshLocal").addEventListener("click", refreshLocalShelf);
-
   $("localTorrentShelf").addEventListener("click", async (e) => {
     const btn = e.target.closest(".btn-open-local");
     if (!btn) return;
@@ -625,9 +992,19 @@ function bindEvents() {
 
     const delBtn = e.target.closest(".btn-del-hash");
     if (delBtn) {
+      const h = delBtn.dataset.hash;
+      if (state.mode === "webrtc") {
+        const wt = state.wtTorrents.get(h);
+        if (wt) wt.destroy();
+        state.wtTorrents.delete(h);
+        renderSnapshot(buildWebRtcSnapshot());
+        if (state.currentHash === h) goHome(true);
+        toast("Đã xóa torrent");
+        return;
+      }
       try {
-        await apiJson(`/api/torrents/${delBtn.dataset.hash}?delete_cache=1`, { method: "DELETE" });
-        if (state.currentHash === delBtn.dataset.hash) goHome(true);
+        await apiJson(`/api/torrents/${h}?delete_cache=1`, { method: "DELETE" });
+        if (state.currentHash === h) goHome(true);
         toast("Đã xóa khỏi thư viện và dọn cache");
       } catch (err) {
         toast(err.message, true);
@@ -637,11 +1014,12 @@ function bindEvents() {
 
   $("btnSharePage").addEventListener("click", () => {
     if (!state.currentHash) return;
-    copyText(`${location.origin}/t/${state.currentHash}`, "Đã copy Link chia sẻ trang Torrent");
+    const base = `${location.origin}${location.pathname}`;
+    copyText(`${base}#/t/${state.currentHash}`, "Đã copy Link chia sẻ trang Torrent");
   });
 
   $("btnDownloadAll").addEventListener("click", async () => {
-    if (!state.currentHash) return;
+    if (!state.currentHash || state.mode !== "backend") return;
     try {
       await apiJson(`/api/torrents/${state.currentHash}/action`, {
         method: "POST",
@@ -655,7 +1033,7 @@ function bindEvents() {
   });
 
   $("btnSaveDisk").addEventListener("click", async () => {
-    if (!state.currentHash) return;
+    if (!state.currentHash || state.mode !== "backend") return;
     try {
       const res = await apiJson(`/api/torrents/${state.currentHash}/action`, {
         method: "POST",
@@ -669,13 +1047,13 @@ function bindEvents() {
   });
 
   $("btnBoostPeer").addEventListener("click", async () => {
-    if (!state.currentHash) return;
+    if (!state.currentHash || state.mode !== "backend") return;
     await apiJson(`/api/torrents/${state.currentHash}/action`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ action: "boost" }),
     });
-    toast("Đã kích hoạt Boost Peer (80+ Trackers + 5 DHT Routers)");
+    toast("Đã kích hoạt Boost Peer (96+ Trackers + 5 DHT Routers)");
   });
 
   $("btnCopyMagnet").addEventListener("click", () => {
@@ -685,6 +1063,15 @@ function bindEvents() {
 
   $("btnDeleteCurrent").addEventListener("click", async () => {
     if (!state.currentHash) return;
+    if (state.mode === "webrtc") {
+      const wt = state.wtTorrents.get(state.currentHash);
+      if (wt) wt.destroy();
+      state.wtTorrents.delete(state.currentHash);
+      renderSnapshot(buildWebRtcSnapshot());
+      toast("Đã xóa torrent");
+      goHome(true);
+      return;
+    }
     await apiJson(`/api/torrents/${state.currentHash}?delete_cache=1`, { method: "DELETE" });
     toast("Đã xóa torrent & cache");
     goHome(true);
@@ -715,9 +1102,19 @@ function bindEvents() {
       return;
     }
 
+    const wtDlBtn = e.target.closest(".btn-wt-dl");
+    if (wtDlBtn) {
+      const wt = state.wtTorrents.get(state.currentHash);
+      const wf = wt?.files?.[Number(wtDlBtn.dataset.idx)];
+      if (wf) downloadWebRtcFile(wf);
+      return;
+    }
+
     const copyBtn = e.target.closest(".btn-copy-dl");
     if (copyBtn) {
-      copyText(`${location.origin}${copyBtn.dataset.dl}`, "Đã copy Link HTTP trực tiếp (dán vào IDM / VLC)");
+      const href = copyBtn.dataset.dl;
+      const full = href.startsWith("http") ? href : `${location.origin}${href}`;
+      copyText(full, "Đã copy Link HTTP trực tiếp (dán vào IDM / VLC)");
       return;
     }
 
@@ -732,8 +1129,9 @@ function bindEvents() {
   $("btnCloseMedia").addEventListener("click", closeMediaStage);
   $("mediaCopyLinkBtn").addEventListener("click", () => {
     if (!state.media) return;
-    const url = `${location.origin}${withToken(`/stream/${state.media.infoHash}/${state.media.fileIndex}`)}`;
-    copyText(url, "Đã copy link Stream cho VLC / PotPlayer");
+    const path = withToken(`/stream/${state.media.infoHash}/${state.media.fileIndex}`);
+    const full = path.startsWith("http") ? path : `${location.origin}${path}`;
+    copyText(full, "Đã copy link Stream cho VLC / PotPlayer");
   });
 
   document.querySelectorAll(".mode-btn").forEach((btn) => {
@@ -770,6 +1168,7 @@ function bindEvents() {
   document.querySelector(".drawer-backdrop").addEventListener("click", () => $("libraryDrawer").classList.add("hidden"));
 
   const clearCacheAction = async () => {
+    if (state.mode !== "backend") return;
     const res = await apiJson("/api/cache/clear", { method: "POST" });
     toast(`Đã dọn ${fmtBytes(res.freed_bytes)} cache`);
     if (state.currentHash) goHome(true);
@@ -777,31 +1176,31 @@ function bindEvents() {
   $("btnDrawerClearCache").addEventListener("click", clearCacheAction);
   $("btnClearCache").addEventListener("click", clearCacheAction);
 
-  $("btnOpenSettings").addEventListener("click", () => {
-    const cfg = state.snapshot?.config || {};
-    const g = state.snapshot?.global || {};
-    if (g.cloud_mode) {
-      $("shareUrlLabel").textContent = "Địa chỉ Web công khai (chia sẻ hoặc mở trên mọi thiết bị):";
-      $("lanUrlText").textContent = location.origin;
-    } else {
-      $("shareUrlLabel").textContent = "Truy cập từ điện thoại / TV / máy khác cùng Wi-Fi:";
-      $("lanUrlText").textContent = `http://${g.lan_ip || "127.0.0.1"}:${g.port || 8765}`;
-    }
-    $("cfgSavePath").value = cfg.default_save_path || "";
-    $("cfgConnections").value = cfg.connections_limit ?? 2000;
-    $("cfgActiveDownloads").value = cfg.active_downloads ?? 50;
-    $("cfgDlLimit").value = Math.round((cfg.download_rate_limit || 0) / 1024);
-    $("cfgUlLimit").value = Math.round((cfg.upload_rate_limit || 0) / 1024);
-    $("cfgMaxCacheGb").value = cfg.max_cache_gb ?? 4.0;
-    $("cfgCacheTtl").value = cfg.cache_ttl_minutes ?? 60;
-    $("cfgAutoStopSeeding").checked = cfg.auto_stop_seeding !== false;
-    $("trackerRefreshStatus").textContent = "";
-    $("settingsModal").classList.remove("hidden");
-  });
-
+  $("btnOpenSettings").addEventListener("click", openSettingsModal);
   $("btnCloseSettings").addEventListener("click", () => $("settingsModal").classList.add("hidden"));
   document.querySelector(".modal-backdrop").addEventListener("click", () => $("settingsModal").classList.add("hidden"));
   $("btnCopyLanUrl").addEventListener("click", () => copyText($("lanUrlText").textContent, "Đã copy địa chỉ Web"));
+
+  $("btnConnectEngine").addEventListener("click", async () => {
+    const raw = $("cfgEngineUrl").value.trim().replace(/\/+$/, "");
+    if (!raw) {
+      localStorage.removeItem("webtor_engine_url");
+      activateWebRtcMode();
+      $("engineConnectStatus").textContent = "Đã chuyển về chế độ Browser WebRTC";
+      toast("Đã chuyển về chế độ Browser WebRTC");
+      return;
+    }
+    $("engineConnectStatus").textContent = `Đang kiểm tra ${raw}/health...`;
+    const ok = await probeHealth(raw, 4000);
+    if (!ok) {
+      $("engineConnectStatus").textContent = `Không kết nối được tới ${raw} (hãy chắc chắn server đang chạy)`;
+      return toast("Không kết nối được tới Engine URL", true);
+    }
+    localStorage.setItem("webtor_engine_url", raw);
+    await activateBackendMode(raw);
+    $("engineConnectStatus").textContent = `✓ Đã kết nối Max-Speed Engine (${ok.trackers} trackers, FFmpeg: ${ok.ffmpeg ? "Có" : "Không"})`;
+    toast("Đã kết nối Max-Speed Engine thành công!");
+  });
 
   document.querySelectorAll(".preset-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -837,6 +1236,7 @@ function bindEvents() {
   });
 
   $("btnSaveSettings").addEventListener("click", async () => {
+    if (state.mode !== "backend") return $("settingsModal").classList.add("hidden");
     try {
       await apiJson("/api/settings", {
         method: "POST",
@@ -860,28 +1260,37 @@ function bindEvents() {
   });
 }
 
-async function bootstrapAuthenticated() {
-  connectWs();
-  try {
-    const snap = await apiJson("/api/state");
-    renderSnapshot(snap);
-    if (!snap.global.cloud_mode) refreshLocalShelf();
-  } catch {}
-  const m = location.pathname.match(/^\/t\/([0-9a-fA-F]{40})$/);
-  if (m) openExplorer(m[1], false);
-}
-
 async function init() {
   bindEvents();
-  try {
-    const auth = await apiJson("/api/auth/status");
-    if (auth.auth_required && !auth.authenticated) {
-      $("authGate").classList.remove("hidden");
-      return;
+
+  const qsEngine = new URLSearchParams(location.search).get("engine");
+  if (qsEngine) localStorage.setItem("webtor_engine_url", qsEngine.replace(/\/+$/, ""));
+
+  // 1. Check same-origin Python Max-Speed Engine first (localhost / Codespaces / VPS)
+  const sameOriginOk = await probeHealth("", 1200);
+  if (sameOriginOk) {
+    await activateBackendMode("");
+  } else {
+    // 2. Check saved Engine URL or auto-detect local Max-Speed Engine (http://127.0.0.1:8765)
+    const saved = (localStorage.getItem("webtor_engine_url") || "").trim();
+    const candidates = saved ? [saved, LOCAL_DEFAULT_ENGINE] : [LOCAL_DEFAULT_ENGINE];
+    let connected = false;
+    for (const url of candidates) {
+      const ok = await probeHealth(url, 1200);
+      if (ok) {
+        await activateBackendMode(url);
+        connected = true;
+        break;
+      }
     }
-    state.authToken = auth.token || "";
-  } catch {}
-  await bootstrapAuthenticated();
+    // 3. Fallback cleanly to Pure GitHub Pages Browser WebRTC Mode
+    if (!connected) {
+      activateWebRtcMode();
+    }
+  }
+
+  const routeHash = parseRouteHash();
+  if (routeHash) openExplorer(routeHash, false);
 }
 
 init();

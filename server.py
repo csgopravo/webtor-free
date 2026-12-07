@@ -1,4 +1,4 @@
-"""WEBTOR FREE — Unlimited-Speed Cloud & Local Webtor.io Server (Railway Ready)."""
+"""WEBTOR FREE — Unlimited-Speed Hybrid Webtor Server (GitHub Pages + Codespaces + Local)."""
 
 import asyncio
 import contextlib
@@ -17,7 +17,7 @@ from engine import TorrentEngine
 from zip_stream import stream_zip_archive
 
 BASE_DIR = Path(__file__).resolve().parent
-STATIC_DIR = BASE_DIR / "static"
+DOCS_DIR = BASE_DIR / "docs"
 RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$")
 AUTH_COOKIE = "webtor_auth"
 
@@ -76,12 +76,39 @@ def _is_authenticated(request: web.Request) -> bool:
 
 
 @web.middleware
+async def cors_middleware(request: web.Request, handler):
+    """Enable CORS + Private Network Access so GitHub Pages can connect to any Engine URL."""
+    origin = request.headers.get("Origin")
+    if request.method == "OPTIONS":
+        resp = web.Response(status=204)
+    else:
+        try:
+            resp = await handler(request)
+        except web.HTTPException as exc:
+            resp = exc
+
+    if origin:
+        resp.headers["Access-Control-Allow-Origin"] = origin
+        resp.headers["Access-Control-Allow-Credentials"] = "true"
+        resp.headers["Vary"] = "Origin"
+    else:
+        resp.headers["Access-Control-Allow-Origin"] = "*"
+    resp.headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, DELETE, HEAD, OPTIONS"
+    resp.headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization, Range"
+    resp.headers["Access-Control-Expose-Headers"] = (
+        "Content-Range, Content-Length, Accept-Ranges, Content-Disposition"
+    )
+    resp.headers["Access-Control-Allow-Private-Network"] = "true"
+    return resp
+
+
+@web.middleware
 async def auth_middleware(request: web.Request, handler):
     if not request.app["auth_token"]:
         return await handler(request)
     path = request.path
     if (
-        path in ("/", "/health")
+        path in ("/", "/health", "/styles.css", "/app.js", "/favicon.ico")
         or path.startswith("/t/")
         or path.startswith("/static/")
         or path.startswith("/api/auth/")
@@ -134,7 +161,15 @@ async def handle_auth_login(request: web.Request) -> web.Response:
 
 
 async def handle_index(request: web.Request) -> web.FileResponse:
-    return web.FileResponse(STATIC_DIR / "index.html", headers={"Cache-Control": "no-cache"})
+    return web.FileResponse(DOCS_DIR / "index.html", headers={"Cache-Control": "no-cache"})
+
+
+async def handle_css(request: web.Request) -> web.FileResponse:
+    return web.FileResponse(DOCS_DIR / "styles.css", headers={"Cache-Control": "no-cache"})
+
+
+async def handle_js(request: web.Request) -> web.FileResponse:
+    return web.FileResponse(DOCS_DIR / "app.js", headers={"Cache-Control": "no-cache"})
 
 
 async def handle_ws(request: web.Request) -> web.WebSocketResponse:
@@ -532,7 +567,10 @@ def create_app(
     access_password: str | None = None,
     cloud_mode: bool | None = None,
 ) -> web.Application:
-    app = web.Application(client_max_size=50 * 1024 * 1024, middlewares=[auth_middleware])
+    app = web.Application(
+        client_max_size=50 * 1024 * 1024,
+        middlewares=[cors_middleware, auth_middleware],
+    )
     pw = os.environ.get("ACCESS_PASSWORD", "").strip() if access_password is None else access_password.strip()
     app["access_password"] = pw
     app["auth_token"] = _make_auth_token(pw) if pw else ""
@@ -543,9 +581,12 @@ def create_app(
     app.on_cleanup.append(on_cleanup)
 
     app.router.add_get("/", handle_index)
+    app.router.add_get("/styles.css", handle_css)
+    app.router.add_get("/app.js", handle_js)
     app.router.add_get("/t/{info_hash}", handle_index)
     app.router.add_get("/health", handle_health)
     app.router.add_get("/api/auth/status", handle_auth_status)
+    app.router.add_get("/api/auth/login", handle_auth_login)
     app.router.add_post("/api/auth/login", handle_auth_login)
     app.router.add_get("/ws", handle_ws)
     app.router.add_get("/api/state", handle_state)
@@ -566,7 +607,8 @@ def create_app(
     app.router.add_post("/api/settings", handle_settings)
     app.router.add_post("/api/trackers/refresh", handle_refresh_trackers)
     app.router.add_get("/api/debug/swarm", handle_debug_swarm)
-    app.router.add_static("/static", STATIC_DIR, show_index=False)
+    if DOCS_DIR.exists():
+        app.router.add_static("/static", DOCS_DIR, show_index=False)
     return app
 
 

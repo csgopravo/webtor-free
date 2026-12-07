@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>WEBTOR FREE — Tải &amp; Xem Torrent Trực Tuyến Max Speed</title>
-  <link rel="stylesheet" href="/static/styles.css?v=3" />
+  <link rel="stylesheet" href="./styles.css?v=4" />
 </head>
 <body>
   <div id="globalDropOverlay" class="drop-overlay hidden">
@@ -15,7 +15,7 @@
     </div>
   </div>
 
-  <!-- OPTIONAL PASSWORD GATE (Shown only if ACCESS_PASSWORD env var is set) -->
+  <!-- OPTIONAL PASSWORD GATE -->
   <div id="authGate" class="auth-gate hidden">
     <div class="auth-card">
       <div class="logo-btn" style="cursor:default;margin-bottom:12px;">
@@ -23,7 +23,7 @@
         <span class="logo-text">WEBTOR <span class="logo-accent">FREE</span></span>
       </div>
       <h2>Yêu cầu mật khẩu truy cập</h2>
-      <p class="muted-small">Server này được bảo vệ bằng mật khẩu riêng tư.</p>
+      <p class="muted-small">Engine đang được bảo vệ bằng mật khẩu riêng tư.</p>
       <form id="authForm" class="auth-form">
         <input id="authPassword" type="password" placeholder="Nhập mật khẩu..." autocomplete="current-password" required />
         <button type="submit" class="btn btn-primary btn-lg">Đăng nhập</button>
@@ -38,28 +38,37 @@
         <span class="logo-mark">W</span>
         <span class="logo-text">WEBTOR <span class="logo-accent">FREE</span></span>
       </button>
-      <span id="modePill" class="pill-unlimited">UNLIMITED • MAX SPEED</span>
+      <span id="modePill" class="pill-unlimited">GITHUB • WEBTOR FREE</span>
     </div>
 
     <div class="nav-right">
       <div id="navSpeedPill" class="speed-pill tabular">
         <span id="navDlText">↓ 0 B/s</span>
         <span class="sep">•</span>
-        <span id="navTrackerText">-- Trackers</span>
+        <span id="navTrackerText">Đang kết nối...</span>
       </div>
-      <span id="wsBadge" class="ws-badge offline" title="Trạng thái kết nối real-time">OFFLINE</span>
+      <span id="wsBadge" class="ws-badge offline" title="Trạng thái Engine">INIT</span>
       <button id="btnOpenLibrary" class="btn btn-ghost">Thư viện (<span id="libCount">0</span>)</button>
-      <button id="btnOpenSettings" class="btn btn-secondary">Cài đặt</button>
+      <button id="btnOpenSettings" class="btn btn-secondary">Cài đặt Engine</button>
     </div>
   </header>
 
   <main class="main-wrap">
+    <!-- WEBRTC MODE HINT BANNER (Shown only when running standalone on GitHub Pages with no backend connected) -->
+    <div id="webrtcNotice" class="notice-banner hidden">
+      <div class="notice-text">
+        <strong>Chế độ GitHub Pages (Browser WebRTC):</strong> đang chạy trực tiếp trên trình duyệt không cần server.
+        Để tải file <code>.torrent</code> TCP/UDP thường (RuTracker, 1337x...) ở <strong>Max Speed</strong> + nén ZIP + FFmpeg MKV, hãy bật <code>run.bat</code> trên máy hoặc chạy GitHub Codespaces rồi kết nối Engine.
+      </div>
+      <button id="btnQuickConnectEngine" class="btn btn-primary btn-sm">Kết nối Max-Speed Engine</button>
+    </div>
+
     <!-- VIEW 1: WEBTOR HERO HOME -->
     <section id="viewHome" class="view-home">
       <div class="hero">
         <h1 class="hero-title">Tải &amp; Xem Torrent trực tiếp trên trình duyệt</h1>
         <p class="hero-sub">
-          Giống Webtor.io nhưng <strong>miễn phí 100%</strong>, <strong>không giới hạn tốc độ</strong>, không quảng cáo — chạy thẳng trên server cloud của riêng bạn.
+          Giống Webtor.io nhưng <strong>miễn phí 100%</strong>, <strong>không giới hạn tốc độ</strong>, không quảng cáo — chạy trên <strong>GitHub Pages</strong> &amp; hỗ trợ nối <strong>Max-Speed Engine</strong> (Codespaces / Local).
         </p>
 
         <div class="hero-card">
@@ -86,15 +95,15 @@
         </div>
 
         <div class="feature-pills">
-          <span class="fpill">⚡ Không giới hạn băng thông (TCP + PE + 80+ Trackers)</span>
-          <span class="fpill">🛡️ Server kết nối swarm — ẩn IP máy người xem</span>
+          <span class="fpill">⚡ Không giới hạn băng thông</span>
+          <span class="fpill">🌐 Chạy trực tiếp trên GitHub Pages</span>
           <span class="fpill">🎬 Xem Video / MKV / Nghe nhạc trực tiếp</span>
           <span class="fpill">📦 Tải từng file hoặc nén ZIP trực tiếp</span>
           <span class="fpill">🔗 Link HTTP chuẩn Range cho IDM / VLC</span>
         </div>
       </div>
 
-      <div id="homeShelves" class="home-shelves">
+      <div id="homeShelves" class="home-shelves single">
         <div id="localShelfCard" class="shelf-card hidden">
           <div class="shelf-head">
             <h2>File .torrent có sẵn trên máy</h2>
@@ -108,7 +117,7 @@
         <div class="shelf-card">
           <div class="shelf-head">
             <h2>Torrent đã mở gần đây</h2>
-            <span id="homeDiskInfo" class="muted-small tabular">Cache: 0 B / 4 GB</span>
+            <span id="homeDiskInfo" class="muted-small tabular">Sẵn sàng</span>
           </div>
           <div id="recentLibraryShelf" class="shelf-list">
             <div class="empty-muted">Chưa có torrent nào được mở. Hãy dán Magnet hoặc kéo thả file .torrent ở trên.</div>
@@ -141,7 +150,7 @@
             <div id="expProgressFill" class="progress-fill" style="width:0%"></div>
           </div>
           <div class="exp-progress-meta tabular">
-            <span id="expProgressText">Đã cache trên server: 0%</span>
+            <span id="expProgressText">Đã tải: 0%</span>
             <span id="expExportNote" class="emerald"></span>
           </div>
         </div>
@@ -160,8 +169,8 @@
       <!-- METADATA LOADING STATE -->
       <div id="expMetaLoading" class="card meta-loading hidden">
         <div class="spinner"></div>
-        <div class="meta-loading-title">Đang lấy danh sách file (Metadata) từ DHT &amp; Trackers...</div>
-        <div class="meta-loading-sub">Server đang kết nối 5 DHT Routers + 80+ Public Trackers để nạp cây thư mục tức thì.</div>
+        <div class="meta-loading-title">Đang lấy danh sách file (Metadata) từ swarm...</div>
+        <div id="metaLoadingSub" class="meta-loading-sub">Đang kết nối DHT &amp; Trackers để nạp cây thư mục tức thì.</div>
       </div>
 
       <!-- INTEGRATED MEDIA & PREVIEW STAGE -->
@@ -180,7 +189,7 @@
 
         <div id="videoWrap" class="video-wrap hidden">
           <video id="videoPlayer" controls autoplay playsinline crossorigin="anonymous"></video>
-          <div class="video-controls-bar">
+          <div id="videoControlsBar" class="video-controls-bar">
             <div class="mode-group">
               <span class="muted-small">Chế độ phát:</span>
               <button type="button" class="btn btn-sm mode-btn active" data-mode="direct">Direct Stream (Nhanh nhất)</button>
@@ -238,70 +247,83 @@
     </div>
   </div>
 
-  <!-- MAX SPEED & CACHE SETTINGS MODAL -->
+  <!-- ENGINE & SETTINGS MODAL -->
   <div id="settingsModal" class="modal hidden">
     <div class="modal-backdrop"></div>
     <div class="modal-card">
       <div class="modal-head">
-        <h3>Cài đặt Max Speed &amp; Cache Server</h3>
+        <h3>Cài đặt Max-Speed Engine &amp; Cache</h3>
         <button id="btnCloseSettings" class="btn btn-ghost btn-sm">Đóng</button>
       </div>
       <div class="modal-body">
-        <div class="lan-box">
-          <div>
-            <div id="shareUrlLabel" class="lan-label">Địa chỉ Web truy cập:</div>
-            <div id="lanUrlText" class="lan-url tabular"></div>
+        <div class="engine-connect-box">
+          <label class="field">
+            <span>Địa chỉ Max-Speed Engine Backend (Local `http://127.0.0.1:8765`, GitHub Codespaces, hoặc VPS)</span>
+            <div class="engine-row">
+              <input type="text" id="cfgEngineUrl" placeholder="http://127.0.0.1:8765 (để trống = tự dò / Browser WebRTC)" />
+              <button type="button" id="btnConnectEngine" class="btn btn-primary btn-sm">Kết nối</button>
+            </div>
+          </label>
+          <div id="engineConnectStatus" class="muted-small"></div>
+        </div>
+
+        <div id="backendSettingsSection" class="backend-settings">
+          <div class="lan-box">
+            <div>
+              <div id="shareUrlLabel" class="lan-label">Địa chỉ Web truy cập:</div>
+              <div id="lanUrlText" class="lan-url tabular"></div>
+            </div>
+            <button type="button" id="btnCopyLanUrl" class="btn btn-secondary btn-sm">Copy</button>
           </div>
-          <button type="button" id="btnCopyLanUrl" class="btn btn-secondary btn-sm">Copy</button>
-        </div>
 
-        <div class="preset-row">
-          <button type="button" class="btn btn-primary btn-sm preset-btn" data-preset="max">⚡ MAX SPEED (Không giới hạn)</button>
-          <button type="button" class="btn btn-secondary btn-sm preset-btn" data-preset="balanced">Cân bằng</button>
-          <button type="button" class="btn btn-secondary btn-sm preset-btn" data-preset="eco">Tiết kiệm</button>
-        </div>
+          <div class="preset-row">
+            <button type="button" class="btn btn-primary btn-sm preset-btn" data-preset="max">⚡ MAX SPEED (Không giới hạn)</button>
+            <button type="button" class="btn btn-secondary btn-sm preset-btn" data-preset="balanced">Cân bằng</button>
+            <button type="button" class="btn btn-secondary btn-sm preset-btn" data-preset="eco">Tiết kiệm</button>
+          </div>
 
-        <label id="savePathField" class="field hidden">
-          <span>Thư mục lưu file cục bộ (chỉ Local Mode)</span>
-          <input type="text" id="cfgSavePath" />
-        </label>
+          <label id="savePathField" class="field hidden">
+            <span>Thư mục lưu file cục bộ (chỉ Local Mode)</span>
+            <input type="text" id="cfgSavePath" />
+          </label>
 
-        <div class="field-grid">
-          <label class="field">
-            <span>Số kết nối tối đa (Peers)</span>
-            <input type="number" id="cfgConnections" min="20" max="5000" />
-          </label>
-          <label class="field">
-            <span>Số torrent song song</span>
-            <input type="number" id="cfgActiveDownloads" min="1" max="200" />
-          </label>
-          <label class="field">
-            <span>Giới hạn Download (KB/s, 0 = Không giới hạn)</span>
-            <input type="number" id="cfgDlLimit" min="0" />
-          </label>
-          <label class="field">
-            <span>Giới hạn Upload (KB/s, 0 = Không giới hạn)</span>
-            <input type="number" id="cfgUlLimit" min="0" />
-          </label>
-          <label class="field">
-            <span>Hạn mức Cache tự dọn LRU (GB)</span>
-            <input type="number" id="cfgMaxCacheGb" min="0.5" max="500" step="0.5" />
-          </label>
-          <label class="field">
-            <span>Tự dọn sau nhàn rỗi (phút, 0 = tắt)</span>
-            <input type="number" id="cfgCacheTtl" min="0" max="10080" />
-          </label>
-        </div>
+          <div class="field-grid">
+            <label class="field">
+              <span>Số kết nối tối đa (Peers)</span>
+              <input type="number" id="cfgConnections" min="20" max="5000" />
+            </label>
+            <label class="field">
+              <span>Số torrent song song</span>
+              <input type="number" id="cfgActiveDownloads" min="1" max="200" />
+            </label>
+            <label class="field">
+              <span>Giới hạn Download (KB/s, 0 = Không giới hạn)</span>
+              <input type="number" id="cfgDlLimit" min="0" />
+            </label>
+            <label class="field">
+              <span>Giới hạn Upload (KB/s, 0 = Không giới hạn)</span>
+              <input type="number" id="cfgUlLimit" min="0" />
+            </label>
+            <label class="field">
+              <span>Hạn mức Cache tự dọn LRU (GB)</span>
+              <input type="number" id="cfgMaxCacheGb" min="0.5" max="500" step="0.5" />
+            </label>
+            <label class="field">
+              <span>Tự dọn sau nhàn rỗi (phút, 0 = tắt)</span>
+              <input type="number" id="cfgCacheTtl" min="0" max="10080" />
+            </label>
+          </div>
 
-        <label class="check-inline">
-          <input type="checkbox" id="cfgAutoStopSeeding" />
-          <span>Tự ngắt Seeding khi hoàn tất để giữ 100% băng thông tải</span>
-        </label>
+          <label class="check-inline">
+            <input type="checkbox" id="cfgAutoStopSeeding" />
+            <span>Tự ngắt Seeding khi hoàn tất để giữ 100% băng thông tải</span>
+          </label>
 
-        <div class="settings-tools">
-          <button type="button" id="btnRefreshTrackers" class="btn btn-secondary btn-sm">Làm mới Public Trackers</button>
-          <button type="button" id="btnClearCache" class="btn btn-danger btn-sm">Dọn Cache (<span id="cfgCacheSize">0 B</span>)</button>
-          <span id="trackerRefreshStatus" class="muted-small"></span>
+          <div class="settings-tools">
+            <button type="button" id="btnRefreshTrackers" class="btn btn-secondary btn-sm">Làm mới Public Trackers</button>
+            <button type="button" id="btnClearCache" class="btn btn-danger btn-sm">Dọn Cache (<span id="cfgCacheSize">0 B</span>)</button>
+            <span id="trackerRefreshStatus" class="muted-small"></span>
+          </div>
         </div>
       </div>
       <div class="modal-foot">
@@ -311,6 +333,6 @@
   </div>
 
   <div id="toastStack" class="toast-stack"></div>
-  <script src="/static/app.js?v=3"></script>
+  <script src="./app.js?v=4"></script>
 </body>
 </html>

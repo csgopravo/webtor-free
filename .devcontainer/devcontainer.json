@@ -1,0 +1,20 @@
+{
+  "name": "WEBTOR FREE (Max Speed Engine)",
+  "build": {
+    "dockerfile": "../Dockerfile",
+    "context": ".."
+  },
+  "forwardPorts": [8080],
+  "portsAttributes": {
+    "8080": {
+      "label": "WEBTOR FREE Web UI",
+      "onAutoForward": "openBrowser"
+    }
+  },
+  "postStartCommand": "nohup python /app/server.py > /tmp/webtor.log 2>&1 &",
+  "remoteEnv": {
+    "WEBTOR_CLOUD": "1",
+    "PORT": "8080",
+    "MAX_CACHE_GB": "8.0"
+  }
+}
