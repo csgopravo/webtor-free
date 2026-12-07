@@ -6,4 +6,7 @@ data
 .venv
 venv
 run.bat
+run_public.bat
+publish_tunnel.py
+cloudflared.exe
 README.md

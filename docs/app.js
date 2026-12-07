@@ -6,6 +6,10 @@ const WEBRTC_TRACKERS = [
 ];
 const WEBTORRENT_CDN = "https://cdn.jsdelivr.net/npm/webtorrent@1.9.7/webtorrent.min.js";
 const LOCAL_DEFAULT_ENGINE = "http://127.0.0.1:8765";
+const ENGINE_MANIFEST_URLS = [
+  "https://raw.githubusercontent.com/csgopravo/webtor-free/main/docs/engine.json",
+  "./engine.json",
+];
 
 const state = {
   mode: "init", // "backend" | "webrtc"
@@ -1260,6 +1264,21 @@ function bindEvents() {
   });
 }
 
+async function discoverPublishedEngineUrl() {
+  const ts = Date.now();
+  for (const manifestUrl of ENGINE_MANIFEST_URLS) {
+    try {
+      const res = await fetch(`${manifestUrl}?t=${ts}`, { cache: "no-store" });
+      if (!res.ok) continue;
+      const data = await res.json();
+      if (data && typeof data.url === "string" && data.url.startsWith("http")) {
+        return data.url.replace(/\/+$/, "");
+      }
+    } catch {}
+  }
+  return "";
+}
+
 async function init() {
   bindEvents();
 
@@ -1272,12 +1291,19 @@ async function init() {
   if (sameOriginOk) {
     await activateBackendMode("");
   } else {
-    // 2. Check saved Engine URL or auto-detect local Max-Speed Engine (http://127.0.0.1:8765)
+    // 2. Discover published public HTTPS tunnel (docs/engine.json), saved URL, or local 127.0.0.1
+    const published = await discoverPublishedEngineUrl();
     const saved = (localStorage.getItem("webtor_engine_url") || "").trim();
-    const candidates = saved ? [saved, LOCAL_DEFAULT_ENGINE] : [LOCAL_DEFAULT_ENGINE];
+    const seen = new Set();
+    const candidates = [qsEngine, published, saved, LOCAL_DEFAULT_ENGINE].filter((u) => {
+      const clean = (u || "").trim().replace(/\/+$/, "");
+      if (!clean || seen.has(clean)) return false;
+      seen.add(clean);
+      return true;
+    });
     let connected = false;
     for (const url of candidates) {
-      const ok = await probeHealth(url, 1200);
+      const ok = await probeHealth(url, 3500);
       if (ok) {
         await activateBackendMode(url);
         connected = true;
