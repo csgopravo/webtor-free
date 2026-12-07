@@ -75,30 +75,36 @@ def _is_authenticated(request: web.Request) -> bool:
     return hmac.compare_digest(provided, expected)
 
 
+def _cors_headers(request: web.Request) -> dict[str, str]:
+    origin = request.headers.get("Origin")
+    hdrs = {
+        "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, HEAD, OPTIONS",
+        "Access-Control-Allow-Headers": "Content-Type, Authorization, Range",
+        "Access-Control-Expose-Headers": (
+            "Content-Range, Content-Length, Accept-Ranges, Content-Disposition"
+        ),
+        "Access-Control-Allow-Private-Network": "true",
+    }
+    if origin:
+        hdrs["Access-Control-Allow-Origin"] = origin
+        hdrs["Access-Control-Allow-Credentials"] = "true"
+        hdrs["Vary"] = "Origin"
+    else:
+        hdrs["Access-Control-Allow-Origin"] = "*"
+    return hdrs
+
+
 @web.middleware
 async def cors_middleware(request: web.Request, handler):
     """Enable CORS + Private Network Access so GitHub Pages can connect to any Engine URL."""
-    origin = request.headers.get("Origin")
     if request.method == "OPTIONS":
-        resp = web.Response(status=204)
-    else:
-        try:
-            resp = await handler(request)
-        except web.HTTPException as exc:
-            resp = exc
-
-    if origin:
-        resp.headers["Access-Control-Allow-Origin"] = origin
-        resp.headers["Access-Control-Allow-Credentials"] = "true"
-        resp.headers["Vary"] = "Origin"
-    else:
-        resp.headers["Access-Control-Allow-Origin"] = "*"
-    resp.headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, DELETE, HEAD, OPTIONS"
-    resp.headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization, Range"
-    resp.headers["Access-Control-Expose-Headers"] = (
-        "Content-Range, Content-Length, Accept-Ranges, Content-Disposition"
-    )
-    resp.headers["Access-Control-Allow-Private-Network"] = "true"
+        return web.Response(status=204, headers=_cors_headers(request))
+    try:
+        resp = await handler(request)
+    except web.HTTPException as exc:
+        resp = exc
+    if not resp.prepared:
+        resp.headers.update(_cors_headers(request))
     return resp
 
 
@@ -318,6 +324,7 @@ async def _serve_torrent_file(request: web.Request, attachment: bool) -> web.Str
 
     content_len = 0 if file_size == 0 else (end - start + 1)
     headers = {
+        **_cors_headers(request),
         "Accept-Ranges": "bytes",
         "Content-Type": "application/octet-stream" if attachment else meta["mime"],
         "Content-Length": str(content_len),
@@ -406,6 +413,7 @@ async def handle_transcode(request: web.Request) -> web.StreamResponse:
     resp = web.StreamResponse(
         status=200,
         headers={
+            **_cors_headers(request),
             "Content-Type": "video/mp4",
             "Cache-Control": "no-store",
             "X-Accel-Buffering": "no",
@@ -457,6 +465,7 @@ async def handle_zip(request: web.Request) -> web.StreamResponse:
     resp = web.StreamResponse(
         status=200,
         headers={
+            **_cors_headers(request),
             "Content-Type": "application/zip",
             "Content-Disposition": _content_disposition("attachment", zip_filename),
             "Cache-Control": "no-store",

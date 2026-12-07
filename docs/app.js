@@ -1266,8 +1266,9 @@ async function init() {
   const qsEngine = new URLSearchParams(location.search).get("engine");
   if (qsEngine) localStorage.setItem("webtor_engine_url", qsEngine.replace(/\/+$/, ""));
 
-  // 1. Check same-origin Python Max-Speed Engine first (localhost / Codespaces / VPS)
-  const sameOriginOk = await probeHealth("", 1200);
+  // 1. Check same-origin Python Max-Speed Engine first (skip on static *.github.io)
+  const isStaticGhPages = location.hostname.endsWith(".github.io");
+  const sameOriginOk = isStaticGhPages ? null : await probeHealth("", 1200);
   if (sameOriginOk) {
     await activateBackendMode("");
   } else {
